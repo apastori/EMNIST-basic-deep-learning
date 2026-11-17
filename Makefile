@@ -3,8 +3,8 @@
 #  Tools: Black (formatter), Ruff (linter), MyPy (type checker)
 # ======================================================
 
-.PHONY: help format format-check lint lint-fix typecheck qa clean install
-.PHONY: run-tests-init train
+.PHONY: help format format-check lint lint-fix typecheck qa clean clean-models
+.PHONY: install run-tests-init train
 
 # Default target - show help
 help:
@@ -16,6 +16,7 @@ help:
 	@echo "  make typecheck     - Type check code with MyPy"
 	@echo "  make qa            - Run all quality checks (format + lint-fix + typecheck)"
 	@echo "  make clean         - Remove cache directories and temporary files"
+	@echo "  make clean-models  - Delete saved ensemble weight files under models/"
 	@echo "  make install       - Install development dependencies"
 	@echo "  make run-tests-init- - Run the test package __init__.py directly"
 	@echo "  make train         - Train the EMNIST MLP ensemble"
@@ -80,6 +81,11 @@ run-tests-init:
 	python -u src/tests/__init__.py
 	@echo "✅ Run complete"
 
+# Delete saved ensemble weight files (keeps models/.gitkeep)
+clean-models:
+	@echo "🧹 Removing ensemble weight files..."
+	rm -f models/member_*.npz
+	@echo "✅ Model weights removed (models/.gitkeep kept)"
 
 # Train the EMNIST MLP ensemble
 train:

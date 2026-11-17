@@ -15,6 +15,7 @@ Usage:
     invoke check-all       - Run all checks without modifying files
     invoke run-tests-init  - Run the src/tests/__init__.py file directly
     invoke train           - Train the EMNIST MLP ensemble
+    invoke clean-models    - Delete saved ensemble weight files under models/
     invoke --list          - Show all available tasks
 """
 
@@ -148,6 +149,19 @@ def run_tests_init(c: Context) -> None:
     print(f"▶ Running {target} with {sys.executable}...")
     c.run(f"{sys.executable} -u {target}")
     print("✅ Finished running tests init file")
+
+
+@task
+def clean_models(c: Context) -> None:
+    """Delete saved ensemble weight files under models/."""
+    print("🧹 Removing ensemble weight files...")
+    models_dir = Path('models')
+    removed = 0
+    for path in models_dir.glob('member_*.npz'):
+        print(f"  Removing {path}")
+        path.unlink(missing_ok=True)
+        removed += 1
+    print(f"✅ Removed {removed} weight file(s) (models/.gitkeep kept)")
 
 
 @task
