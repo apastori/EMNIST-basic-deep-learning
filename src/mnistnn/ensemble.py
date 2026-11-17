@@ -8,7 +8,8 @@ from pathlib import Path
 
 import numpy as np
 
-from mnistnn.mnist_neural_network import MNISTNeuralNetwork
+from mnistnn.member_nn_config import ENSEMBLE_MEMBERS, member_nn_config
+from mnistnn.member_neural_network import MemberNeuralNetwork
 from mnistnn.train_mnist import _normalize_images, load_emnist_arrays, train_mnist
 from mnistnn.utils.images import shift_images
 
@@ -19,8 +20,7 @@ EMNIST_BALANCED_CHARS: str = (
     '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabdefghnqrt'
 )
 MODELS_DIR: Path = Path(__file__).resolve().parents[2] / 'models'
-DEFAULT_MEMBERS: int = 5
-DEFAULT_BASE_SEED: int = 0
+DEFAULT_MEMBERS: int = len(ENSEMBLE_MEMBERS)
 EVAL_BATCH_SIZE: int = 256
 SHIFT_VIEWS: tuple[tuple[int, int], ...] = (
     (0, 0),
@@ -46,7 +46,7 @@ def _class_char(label: int) -> str:
 
 
 def _predict_proba_normalized(
-    network: MNISTNeuralNetwork, images: np.ndarray, batch_size: int
+    network: MemberNeuralNetwork, images: np.ndarray, batch_size: int
 ) -> np.ndarray:
     """Return class probabilities for already-normalized flattened images."""
     probabilities: list[np.ndarray] = []
@@ -57,7 +57,7 @@ def _predict_proba_normalized(
 
 
 def _predict_proba_batches(
-    network: MNISTNeuralNetwork, images: np.ndarray, batch_size: int
+    network: MemberNeuralNetwork, images: np.ndarray, batch_size: int
 ) -> np.ndarray:
     """Return class probabilities for a raw flattened image array."""
     return _predict_proba_normalized(
@@ -66,7 +66,7 @@ def _predict_proba_batches(
 
 
 def _predict_proba_with_shifts(
-    network: MNISTNeuralNetwork, images: np.ndarray, batch_size: int
+    network: MemberNeuralNetwork, images: np.ndarray, batch_size: int
 ) -> np.ndarray:
     """Average probabilities over the original image and four one-pixel shifts."""
     normalized: np.ndarray = _normalize_images(images)
@@ -83,17 +83,22 @@ def _predict_proba_with_shifts(
             accumulated = np.add(accumulated, view_probs)
     if accumulated is None:
         raise RuntimeError('No shift views were evaluated.')
-    # Average probabilities across shift views.
     return accumulated / float(len(SHIFT_VIEWS))
 
 
 def evaluate_ensemble(
-    weight_paths: list[Path],
+    member_numbers: list[int] | None = None,
     batch_size: int = EVAL_BATCH_SIZE,
 ) -> float:
-    """Evaluate members and their averaged predictions on the test set."""
-    if not weight_paths:
-        raise ValueError('weight_paths must not be empty')
+    """Evaluate registry members and their averaged predictions on the test set."""
+    numbers: list[int]
+    if member_numbers is None:
+        numbers = list(range(1, len(ENSEMBLE_MEMBERS) + 1))
+    else:
+        numbers = member_numbers
+    if not numbers:
+        raise ValueError('member_numbers must not be empty')
+
     _train_images: np.ndarray
     _train_labels: np.ndarray
     test_images: np.ndarray
@@ -107,8 +112,12 @@ def evaluate_ensemble(
 
     member_probs: list[np.ndarray] = []
     member_shift_probs: list[np.ndarray] = []
-    for index, weight_path in enumerate(weight_paths):
-        network: MNISTNeuralNetwork = MNISTNeuralNetwork()
+    for member_number in numbers:
+        selected_member_nn_config = member_nn_config(member_number)
+        weight_path: Path = _member_weight_path(member_number)
+        network: MemberNeuralNetwork = MemberNeuralNetwork(
+            selected_member_nn_config
+        )
         network.load_weights(weight_path)
         probs: np.ndarray = _predict_proba_batches(
             network, test_images, batch_size
@@ -118,21 +127,18 @@ def evaluate_ensemble(
         )
         member_probs.append(probs)
         member_shift_probs.append(shift_probs)
-        # Percentage of correctly predicted labels.
         member_accuracy: float = float(
             np.mean(np.argmax(probs, axis=1) == test_labels)
         )
         logger.info(
-            'Member %d accuracy: %.2f%% (%s)',
-            index + 1,
+            'Member %d accuracy: %.2f%% (%s) hidden=%s',
+            member_number,
             member_accuracy * 100,
             weight_path.name,
+            selected_member_nn_config.hidden_sizes,
         )
 
-    # Average Probabilities as the ensemble prediction incrementally
-    # show the benefits of ensemble
     for count in range(1, len(member_probs) + 1):
-        # soft votes of the ensemble members by accumulating the probabilities
         averaged: np.ndarray = np.mean(member_probs[:count], axis=0)
         accuracy: float = float(
             np.mean(np.argmax(averaged, axis=1) == test_labels)
@@ -142,11 +148,9 @@ def evaluate_ensemble(
             count,
             accuracy * 100,
         )
-    # Generate the final ensemble prediction average of five networks
     ensemble_shift_probs: np.ndarray = np.mean(member_shift_probs, axis=0)
     ensemble_predictions: np.ndarray = np.argmax(ensemble_shift_probs, axis=1)
     headline_accuracy: float = float(
-        # Compare the ensemble prediction with the test labels
         np.mean(ensemble_predictions == test_labels)
     )
     logger.info(
@@ -187,20 +191,23 @@ def evaluate_ensemble(
 
 def train_ensemble(
     members: int = DEFAULT_MEMBERS,
-    base_seed: int = DEFAULT_BASE_SEED,
     visualize: bool = True,
 ) -> float:
-    """Train missing ensemble members, then evaluate the full ensemble."""
+    """Train missing ensemble members from the registry, then evaluate."""
     if members <= 0:
         raise ValueError('members must be greater than zero')
+    if members > len(ENSEMBLE_MEMBERS):
+        raise ValueError(
+            f'members cannot exceed {len(ENSEMBLE_MEMBERS)} registered recipes'
+        )
 
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
-    weight_paths: list[Path] = []
+    member_numbers: list[int] = []
     trained_in_session: bool = False
 
     for member_number in range(1, members + 1):
+        member_numbers.append(member_number)
         weight_path: Path = _member_weight_path(member_number)
-        weight_paths.append(weight_path)
         if weight_path.exists():
             logger.info(
                 'Skipping member %d; weights already exist at %s',
@@ -209,17 +216,17 @@ def train_ensemble(
             )
             continue
 
-        # Keep seeds aligned with the original 0-based training order.
-        member_seed: int = base_seed + (member_number - 1)
+        selected_member_nn_config = member_nn_config(member_number)
         show_plots: bool = visualize and not trained_in_session
         logger.info(
-            'Training ensemble member %d/%d with seed=%d',
+            'Training ensemble member %d/%d with seed=%d hidden=%s',
             member_number,
             members,
-            member_seed,
+            selected_member_nn_config.seed,
+            selected_member_nn_config.hidden_sizes,
         )
-        network: MNISTNeuralNetwork = train_mnist(
-            seed=member_seed,
+        network: MemberNeuralNetwork = train_mnist(
+            member_nn_config=selected_member_nn_config,
             visualize=show_plots,
             append_logs=True,
         )
@@ -227,7 +234,7 @@ def train_ensemble(
         trained_in_session = True
         logger.info('Saved member %d weights to %s', member_number, weight_path)
 
-    return evaluate_ensemble(weight_paths)
+    return evaluate_ensemble(member_numbers)
 
 
 __all__ = ['evaluate_ensemble', 'train_ensemble']

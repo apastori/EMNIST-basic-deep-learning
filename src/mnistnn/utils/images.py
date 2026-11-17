@@ -81,11 +81,12 @@ def random_shift_and_rotate(
     max_shift: int = MAX_SHIFT_PIXELS,
     max_rotation_degrees: float = MAX_ROTATION_DEGREES,
     fill_value: float = AUGMENT_FILL_VALUE,
+    augment_probability: float = AUGMENT_PROBABILITY,
 ) -> np.ndarray:
     """Apply random ±shift and ±rotation to each flattened EMNIST image.
 
     Each transform is applied independently with probability
-    ``AUGMENT_PROBABILITY``. Intended for training batches only. Images must
+    ``augment_probability``. Intended for training batches only. Images must
     already be normalized to approximately ``[-0.5, 0.5]``.
     """
     if images.ndim != 2 or images.shape[1] != 784:
@@ -96,18 +97,20 @@ def random_shift_and_rotate(
         raise ValueError('max_shift must be non-negative')
     if max_rotation_degrees < 0.0:
         raise ValueError('max_rotation_degrees must be non-negative')
+    if augment_probability < 0.0 or augment_probability > 1.0:
+        raise ValueError('augment_probability must be in the range [0, 1]')
 
     batch: np.ndarray = images.reshape(-1, 28, 28).copy()
     for index in range(len(batch)):
         augmented: np.ndarray = batch[index]
-        if rng.random() < AUGMENT_PROBABILITY:
+        if rng.random() < augment_probability:
             shift_y: int = int(rng.integers(-max_shift, max_shift + 1))
             shift_x: int = int(rng.integers(-max_shift, max_shift + 1))
             if shift_y != 0 or shift_x != 0:
                 augmented = _shift_image(
                     augmented, shift_y, shift_x, fill_value
                 )
-        if rng.random() < AUGMENT_PROBABILITY:
+        if rng.random() < augment_probability:
             angle: float = float(
                 rng.uniform(-max_rotation_degrees, max_rotation_degrees)
             )

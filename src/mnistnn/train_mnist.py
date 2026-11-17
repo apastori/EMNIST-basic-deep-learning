@@ -22,11 +22,14 @@ from mnistnn.utils.images import random_shift_and_rotate
 from mnistnn.visualize_mnist import visualize_mnist
 
 if TYPE_CHECKING:
-    from mnistnn.mnist_neural_network import MNISTNeuralNetwork
+    from mnistnn.member_nn_config import MemberNNConfig
+    from mnistnn.member_neural_network import MemberNeuralNetwork
 
 logger = logging.getLogger(__name__)
 
 LEARNING_RATE_FLOOR: float = 1e-4
+DEFAULT_BATCH_SIZE: int = 64
+DEFAULT_MOMENTUM: float = 0.9
 
 
 def _prepare_images(images: np.ndarray, dataset_name: str) -> np.ndarray:
@@ -131,36 +134,43 @@ def load_emnist_arrays() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray
 
 
 def train_mnist(
-    epochs: int = 100,
-    batch_size: int = 64,
-    learning_rate: float = 0.03,
-    momentum: float = 0.9,
-    weight_decay: float = 1e-4,
-    label_smoothing: float = 0.0,
-    seed: int | None = None,
+    member_nn_config: MemberNNConfig | None = None,
+    batch_size: int = DEFAULT_BATCH_SIZE,
+    momentum: float = DEFAULT_MOMENTUM,
     visualize: bool = True,
     append_logs: bool = True,
-) -> MNISTNeuralNetwork:
-    """Load EMNIST and train the network, optionally starting a fresh log."""
-    if epochs <= 0:
-        raise ValueError('epochs must be greater than zero')
+) -> MemberNeuralNetwork:
+    """Load EMNIST and train one member network from its recipe."""
+    from mnistnn.member_nn_config import (
+        member_nn_config as lookup_member_nn_config,
+    )
+    from mnistnn.member_neural_network import MemberNeuralNetwork
+
+    selected_member_nn_config: MemberNNConfig = (
+        member_nn_config
+        if member_nn_config is not None
+        else lookup_member_nn_config(1)
+    )
+    epochs: int = selected_member_nn_config.epochs
+    learning_rate: float = selected_member_nn_config.learning_rate
+    weight_decay: float = selected_member_nn_config.weight_decay
+    label_smoothing: float = selected_member_nn_config.label_smoothing
+    seed: int = selected_member_nn_config.seed
+
     if batch_size <= 0:
         raise ValueError('batch_size must be greater than zero')
-    if learning_rate <= 0:
-        raise ValueError('learning_rate must be greater than zero')
     if momentum < 0.0 or momentum >= 1.0:
         raise ValueError('momentum must be in the range [0, 1)')
-    if weight_decay < 0.0:
-        raise ValueError('weight_decay must be greater than or equal to zero')
-    if label_smoothing < 0.0 or label_smoothing >= 1.0:
-        raise ValueError('label_smoothing must be in the range [0, 1)')
 
     log_path = configure_file_logging(logger, append=append_logs)
     logger.info('Writing EMNIST training logs to %s', log_path)
     logger.info(
-        'Starting EMNIST training (epochs=%d, batch_size=%d, '
-        'learning_rate=%g, momentum=%g, weight_decay=%g, '
-        'label_smoothing=%g, seed=%s, schedule=cosine, visualize=%s)',
+        'Starting EMNIST training (hidden=%s, dropout=%s, epochs=%d, '
+        'batch_size=%d, learning_rate=%g, momentum=%g, weight_decay=%g, '
+        'label_smoothing=%g, seed=%s, max_shift=%d, max_rotation=%.1f, '
+        'augment_probability=%g, schedule=cosine, visualize=%s)',
+        selected_member_nn_config.hidden_sizes,
+        selected_member_nn_config.dropout_rates,
         epochs,
         batch_size,
         learning_rate,
@@ -168,10 +178,11 @@ def train_mnist(
         weight_decay,
         label_smoothing,
         seed,
+        selected_member_nn_config.max_shift,
+        selected_member_nn_config.max_rotation_degrees,
+        selected_member_nn_config.augment_probability,
         visualize,
     )
-
-    from mnistnn.mnist_neural_network import MNISTNeuralNetwork
 
     (
         train_images_raw,
@@ -193,43 +204,35 @@ def train_mnist(
         test_images_raw.dtype,
     )
 
-    # Visualize the EMNIST dataset if visualize is True
     visualize_mnist(
         train_images=visualize_images,
         train_labels=train_labels,
         visualize=visualize,
     )
 
-    if seed is not None:
-        np.random.seed(seed)
-    network: MNISTNeuralNetwork = MNISTNeuralNetwork()
-    rng: np.random.Generator = (
-        np.random.default_rng(seed)
-        if seed is not None
-        else np.random.default_rng()
+    np.random.seed(seed)
+    network: MemberNeuralNetwork = MemberNeuralNetwork(
+        selected_member_nn_config
     )
+    rng: np.random.Generator = np.random.default_rng(seed)
     train_images: np.ndarray = train_images_raw
     test_images: np.ndarray = test_images_raw
     train_size: int = len(train_images)
     test_size: int = len(test_images)
-    # Softened one-hot targets for the 47 classes when label_smoothing > 0
     class_targets: np.ndarray = np.eye(47, dtype=np.float64)
     if label_smoothing > 0.0:
         class_targets = class_targets * (1.0 - label_smoothing) + (
             label_smoothing / 47.0
         )
-    # Train for the specified number of epochs
     training_started_at: float = perf_counter()
     for epoch in range(epochs):
         current_learning_rate: float = _cosine_learning_rate(
             learning_rate, LEARNING_RATE_FLOOR, epoch, epochs
         )
         epoch_started_at: float = perf_counter()
-        # Shuffle the training data at the beginning of each epoch
         shuffled_indices: npt.NDArray[np.int64] = rng.permutation(train_size)
         total_loss: float = 0.0
 
-        # Train in batches (the loop is done in batches to avoid memory issues)
         for start in range(0, train_size, batch_size):
             batch_indices: npt.NDArray[np.int64] = shuffled_indices[
                 start : start + batch_size
@@ -237,10 +240,15 @@ def train_mnist(
             batch_images: np.ndarray = random_shift_and_rotate(
                 _normalize_images(train_images[batch_indices]),
                 rng,
+                max_shift=selected_member_nn_config.max_shift,
+                max_rotation_degrees=(
+                    selected_member_nn_config.max_rotation_degrees
+                ),
+                augment_probability=(
+                    selected_member_nn_config.augment_probability
+                ),
             )
-            # Get the correct labels for the current batch
             correct_labels: np.ndarray = train_labels[batch_indices]
-            # Get the one-hot encoded target vectors for the correct labels
             batch_targets: np.ndarray = class_targets[correct_labels]
             avg_loss: float = network.train_step(
                 batch_images,
@@ -250,7 +258,6 @@ def train_mnist(
                 weight_decay,
             )
             total_loss += avg_loss * len(batch_indices)
-        # Evaluate the model on the test set after each epoch
         correct_predictions: int = 0
         for start in range(0, test_size, batch_size):
             end: int = start + batch_size

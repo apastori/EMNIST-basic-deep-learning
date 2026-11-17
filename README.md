@@ -34,21 +34,19 @@ A `Makefile` is included to provide a simple and familiar interface for common c
 
 Install dependencies first (`invoke install` or `make install`). Run every command from the project root. The package lives under `src/`, so Python needs `PYTHONPATH=src` (the Invoke and Make targets set this for you).
 
-All of the commands below run `python -m mnistnn`, which calls `train_ensemble()` with these defaults:
+All of the commands below run `python -m mnistnn`, which calls `train_ensemble()`. Each member is a `MemberNeuralNetwork` built from a recipe in `src/mnistnn/member_nn_config.py` (`ENSEMBLE_MEMBERS`). Recipes differ on purpose so soft voting gains from diversity:
 
-- 5 ensemble members (`1024 → 512 → 256 → 47`), seeds `0` through `4`
-- 100 epochs per member
-- batch size 64
-- learning rate 0.03 (cosine annealed down to `1e-4`)
-- SGD momentum 0.9
-- weight decay `1e-4`
-- dropout `0.15 / 0.25 / 0.25` on the three hidden layers
-- label smoothing `0.0`
-- training augmentation: random ±2 px shift and ±8° rotation
-- pixel values scaled to `[-0.5, 0.5]`
-- sample plots enabled for the first member trained in a session (`visualize=True`)
+| Member | Hidden sizes | Dropout | LR / WD / epochs / smooth | Aug (shift / rot / p) | Seed |
+|--------|--------------|---------|---------------------------|------------------------|------|
+| 1 | 1024, 512, 256 | 0.15, 0.25, 0.25 | 0.03 / 1e-4 / 100 / 0 | 2 / 8° / 0.5 | 0 |
+| 2 | 1536, 768, 256 | 0.1, 0.2, 0.3 | 0.025 / 3e-4 / 100 / 0.05 | 3 / 12° / 0.6 | 1 |
+| 3 | 768, 768, 384 | 0.2, 0.3, 0.3 | 0.035 / 5e-5 / 120 / 0 | 1 / 5° / 0.4 | 2 |
+| 4 | 1280, 640, 320 | 0.15, 0.25, 0.35 | 0.02 / 2e-4 / 100 / 0.05 | 2 / 10° / 0.5 | 3 |
+| 5 | 1024, 1024, 512 | 0.1, 0.2, 0.25 | 0.03 / 1e-4 / 110 / 0 | 3 / 8° / 0.7 | 4 |
 
-Weights are saved under `models/member_1.npz` … `models/member_5.npz`. If a weight file already exists, that member is skipped so a stopped run can resume. When all five files are present, the same command only re-evaluates the ensemble (including one-pixel shift averaging).
+Shared training defaults: batch size 64, SGD momentum 0.9, cosine LR down to `1e-4`, pixels in `[-0.5, 0.5]`. Sample plots run for the first member trained in a session (`visualize=True`).
+
+Weights are saved under `models/member_1.npz` … `models/member_5.npz`. If a weight file already exists, that member is skipped so a stopped run can resume. When all five files are present, the same command only re-evaluates the ensemble (including one-pixel shift averaging). Older same-architecture weights for members 2–5 live under `models/archive/` and are not used by the diverse registry.
 
 Training progress is written to `log/mnist-training.log`.
 

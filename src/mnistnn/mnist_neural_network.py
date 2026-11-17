@@ -1,4 +1,8 @@
-"""Provide the EMNIST neural-network implementation."""
+"""Provide the historical hard-coded EMNIST neural-network implementation.
+
+Kept for reference. Active training uses ``MemberNeuralNetwork`` with
+``MemberNNConfig`` recipes instead.
+"""
 
 from pathlib import Path
 
@@ -25,7 +29,6 @@ class MNISTNeuralNetwork:
 
     def __init__(self) -> None:
         """Initialize the network layers and loss function."""
-        # Initialize layers
         self.layers: list[LayerParent] = [
             Layer(
                 input_size=784,
@@ -47,9 +50,7 @@ class MNISTNeuralNetwork:
             ),
             Layer(input_size=256, output_size=47, activation=SoftmaxStable()),
         ]
-        # Loss function
         self.loss_fn: Loss = CrossEntropyLoss()
-        # SGD momentum buffers, allocated on the first parameter update
         self._weight_velocities: list[np.ndarray] | None = None
         self._bias_velocities: list[np.ndarray] | None = None
 
@@ -62,12 +63,11 @@ class MNISTNeuralNetwork:
     def forward(self, input_: np.ndarray, training: bool = True) -> np.ndarray:
         """Perform a forward pass through the network."""
         self._set_training(training)
-        # Flatten input if needed (batch_size, 28, 28) -> (batch_size, 784)
         if len(input_.shape) == 3:
             if input_.shape[1:] != (28, 28):
                 raise ValueError(
-                    f"Expected images with shape (batch_size, 28, 28), "
-                    f"got {input_.shape}"
+                    f'Expected images with shape (batch_size, 28, 28), '
+                    f'got {input_.shape}'
                 )
             input_ = input_.reshape(input_.shape[0], -1)
 
@@ -138,19 +138,11 @@ class MNISTNeuralNetwork:
         weight_decay: float = 1e-4,
     ) -> float:
         """Perform a single training step."""
-        # Forward pass
         predictions: np.ndarray = self.forward(x, training=True)
-
-        # Compute loss
         loss: float = self.compute_loss(predictions, y)
-
-        # Backward pass
         grad: np.ndarray = self.loss_fn.backward()
         self.backward(grad)
-
-        # Update parameters
         self.update_parameters(learning_rate, momentum, weight_decay)
-
         return loss
 
     def predict_proba(self, x: np.ndarray) -> np.ndarray:
@@ -165,12 +157,9 @@ class MNISTNeuralNetwork:
     def evaluate(self, x: np.ndarray, y: np.ndarray) -> float:
         """Evaluate accuracy on a dataset."""
         predictions: np.ndarray = self.predict(x)
-
-        # Convert one-hot encoded labels to class indices if needed
         labels: np.ndarray = y
         if len(y.shape) == 2:
             labels = np.asarray(np.argmax(y, axis=1))
-
         accuracy: float = float(np.mean(predictions == labels))
         return accuracy
 
@@ -192,7 +181,9 @@ class MNISTNeuralNetwork:
                 weights: np.ndarray
                 bias: np.ndarray
                 weights, bias = layer.get_params()
-                loaded_weights: np.ndarray = arrays_model_weights[f'weights_{index}']
+                loaded_weights: np.ndarray = arrays_model_weights[
+                    f'weights_{index}'
+                ]
                 loaded_bias: np.ndarray = arrays_model_weights[f'bias_{index}']
                 if loaded_weights.shape != weights.shape:
                     raise ValueError(
@@ -208,3 +199,6 @@ class MNISTNeuralNetwork:
                 bias[:] = loaded_bias
         self._weight_velocities = None
         self._bias_velocities = None
+
+
+__all__ = ['MNISTNeuralNetwork']
