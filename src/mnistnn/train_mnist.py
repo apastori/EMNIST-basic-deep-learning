@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+from pathlib import Path
 from time import perf_counter
 from typing import TYPE_CHECKING
 
@@ -139,6 +140,9 @@ def train_mnist(
     momentum: float = DEFAULT_MOMENTUM,
     visualize: bool = True,
     append_logs: bool = True,
+    snapshot_dir: Path | None = None,
+    snapshot_member_number: int | None = None,
+    snapshot_count: int = 3,
 ) -> MemberNeuralNetwork:
     """Load EMNIST and train one member network from its recipe."""
     from mnistnn.member_nn_config import (
@@ -161,6 +165,14 @@ def train_mnist(
         raise ValueError('batch_size must be greater than zero')
     if momentum < 0.0 or momentum >= 1.0:
         raise ValueError('momentum must be in the range [0, 1)')
+    if snapshot_count <= 0:
+        raise ValueError('snapshot_count must be greater than zero')
+    if (snapshot_dir is None) != (snapshot_member_number is None):
+        raise ValueError(
+            'snapshot_dir and snapshot_member_number must be provided together'
+        )
+    if snapshot_member_number is not None and snapshot_member_number <= 0:
+        raise ValueError('snapshot_member_number must be greater than zero')
 
     log_path = configure_file_logging(logger, append=append_logs)
     logger.info('Writing EMNIST training logs to %s', log_path)
@@ -281,6 +293,26 @@ def train_mnist(
             current_learning_rate,
             perf_counter() - epoch_started_at,
         )
+
+        if (
+            snapshot_dir is not None
+            and snapshot_member_number is not None
+            and epoch >= epochs - snapshot_count
+        ):
+            snap_index: int = epoch - (epochs - snapshot_count) + 1
+            snap_path: Path = Path(
+                snapshot_dir,
+                f'member_{snapshot_member_number}_snap_{snap_index}.npz',
+            )
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            network.save_weights(snap_path)
+            logger.info(
+                'Saved member %d snapshot %d/%d to %s',
+                snapshot_member_number,
+                snap_index,
+                snapshot_count,
+                snap_path,
+            )
 
     train_correct: int = 0
     for start in range(0, train_size, batch_size):

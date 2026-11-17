@@ -2,5 +2,6 @@
 
 from .asarray import as_array as as_array
 from .images import random_shift_and_rotate as random_shift_and_rotate
+from .images import rotate_images as rotate_images
 from .images import shift_images as shift_images
 from .shape import assert_same_shape as assert_same_shape

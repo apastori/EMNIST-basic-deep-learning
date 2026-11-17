@@ -75,6 +75,28 @@ def shift_images(
     return shifted_batch.reshape(-1, 784)
 
 
+def rotate_images(
+    images: np.ndarray,
+    angle_degrees: float,
+    fill_value: float = AUGMENT_FILL_VALUE,
+) -> np.ndarray:
+    """Rotate a batch of flattened 28x28 images by ``angle_degrees``."""
+    if images.ndim != 2 or images.shape[1] != 784:
+        raise ValueError(
+            f'Images to rotate must have shape (N, 784), got {images.shape}'
+        )
+    if abs(angle_degrees) <= 1e-8:
+        return images.copy()
+
+    batch: np.ndarray = images.reshape(-1, 28, 28)
+    rotated_batch: np.ndarray = np.empty_like(batch)
+    for index in range(len(batch)):
+        rotated_batch[index] = _rotate_image(
+            batch[index], angle_degrees, fill_value
+        )
+    return rotated_batch.reshape(-1, 784)
+
+
 def random_shift_and_rotate(
     images: np.ndarray,
     rng: np.random.Generator,
