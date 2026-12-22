@@ -19,7 +19,11 @@ from mnistnn.mnist_data_loader import (
     MNISTImagesInfo,
     MNISTLabelsInfo,
 )
-from mnistnn.utils.images import random_shift_and_rotate
+from mnistnn.utils.images import (
+    deskew_images,
+    elastic_distort_images,
+    random_shift_and_rotate,
+)
 from mnistnn.visualize_mnist import visualize_mnist
 
 if TYPE_CHECKING:
@@ -53,6 +57,11 @@ def _prepare_images(images: np.ndarray, dataset_name: str) -> np.ndarray:
 def _normalize_images(images: np.ndarray) -> np.ndarray:
     """Scale pixels to [0, 1] and mean-center them to [-0.5, 0.5]."""
     return images.astype(np.float64) / 255.0 - 0.5
+
+
+def _normalize_and_deskew_images(images: np.ndarray) -> np.ndarray:
+    """Normalize then deskew a raw flattened EMNIST batch."""
+    return deskew_images(_normalize_images(images))
 
 
 def _cosine_learning_rate(
@@ -180,7 +189,8 @@ def train_mnist(
         'Starting EMNIST training (hidden=%s, dropout=%s, epochs=%d, '
         'batch_size=%d, learning_rate=%g, momentum=%g, weight_decay=%g, '
         'label_smoothing=%g, seed=%s, max_shift=%d, max_rotation=%.1f, '
-        'augment_probability=%g, schedule=cosine, visualize=%s)',
+        'augment_probability=%g, elastic_alpha=%g, elastic_sigma=%g, '
+        'elastic_probability=%g, deskew=True, schedule=cosine, visualize=%s)',
         selected_member_nn_config.hidden_sizes,
         selected_member_nn_config.dropout_rates,
         epochs,
@@ -193,6 +203,9 @@ def train_mnist(
         selected_member_nn_config.max_shift,
         selected_member_nn_config.max_rotation_degrees,
         selected_member_nn_config.augment_probability,
+        selected_member_nn_config.elastic_alpha,
+        selected_member_nn_config.elastic_sigma,
+        selected_member_nn_config.elastic_probability,
         visualize,
     )
 
@@ -249,8 +262,20 @@ def train_mnist(
             batch_indices: npt.NDArray[np.int64] = shuffled_indices[
                 start : start + batch_size
             ]
+            normalized_batch: np.ndarray = _normalize_and_deskew_images(
+                train_images[batch_indices]
+            )
+            elastic_batch: np.ndarray = elastic_distort_images(
+                normalized_batch,
+                rng,
+                alpha=selected_member_nn_config.elastic_alpha,
+                sigma=selected_member_nn_config.elastic_sigma,
+                elastic_probability=(
+                    selected_member_nn_config.elastic_probability
+                ),
+            )
             batch_images: np.ndarray = random_shift_and_rotate(
-                _normalize_images(train_images[batch_indices]),
+                elastic_batch,
                 rng,
                 max_shift=selected_member_nn_config.max_shift,
                 max_rotation_degrees=(
@@ -273,7 +298,7 @@ def train_mnist(
         correct_predictions: int = 0
         for start in range(0, test_size, batch_size):
             end: int = start + batch_size
-            test_batch_images: np.ndarray = _normalize_images(
+            test_batch_images: np.ndarray = _normalize_and_deskew_images(
                 test_images[start:end]
             )
             predictions: np.ndarray = network.predict(test_batch_images)
@@ -317,7 +342,7 @@ def train_mnist(
     train_correct: int = 0
     for start in range(0, train_size, batch_size):
         end: int = start + batch_size
-        train_batch_images: np.ndarray = _normalize_images(
+        train_batch_images: np.ndarray = _normalize_and_deskew_images(
             train_images[start:end]
         )
         train_predictions: np.ndarray = network.predict(train_batch_images)
@@ -337,4 +362,9 @@ def train_mnist(
     return network
 
 
-__all__ = ['load_emnist_arrays', 'train_mnist']
+__all__ = [
+    '_normalize_and_deskew_images',
+    '_normalize_images',
+    'load_emnist_arrays',
+    'train_mnist',
+]

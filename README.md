@@ -44,7 +44,9 @@ All of the commands below run `python -m mnistnn`, which calls `train_ensemble()
 | 4 | 1280, 640, 320 | 0.15, 0.25, 0.35 | 0.02 / 2e-4 / 100 / 0.05 | 2 / 10° / 0.5 | 3 |
 | 5 | 1024, 1024, 512 | 0.1, 0.2, 0.25 | 0.03 / 1e-4 / 110 / 0 | 3 / 8° / 0.7 | 4 |
 
-Shared training defaults: batch size 64, SGD momentum 0.9, cosine LR down to `1e-4`, pixels in `[-0.5, 0.5]`. Sample plots run for the first member trained in a session (`visualize=True`).
+Shared training defaults: batch size 64, SGD momentum 0.9, cosine LR down to `1e-4`, pixels in `[-0.5, 0.5]`. Every image is **deskewed** after normalization (train and eval). Training also applies **elastic distortion** (Simard-style) before shift/rotate; strength differs per member via `elastic_alpha` / `elastic_sigma` / `elastic_probability`. Sample plots run for the first member trained in a session (`visualize=True`).
+
+Retrain after this preprocessing change (`make clean-models` then `make train`); older weights were fit without deskew/elastic.
 
 Weights are saved under `models/member_1.npz` … `models/member_5.npz`. During training, the last three epochs also write `models/member_N_snap_1.npz` … `member_N_snap_3.npz`. If a final weight file already exists, that member is skipped so a stopped run can resume. When all five finals are present, the same command only re-evaluates the ensemble.
 

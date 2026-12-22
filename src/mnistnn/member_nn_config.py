@@ -17,6 +17,9 @@ class MemberNNConfig:
         max_shift: int,
         max_rotation_degrees: float,
         augment_probability: float,
+        elastic_alpha: float,
+        elastic_sigma: float,
+        elastic_probability: float,
         seed: int,
     ) -> None:
         """Store the recipe fields and validate constraints."""
@@ -29,6 +32,9 @@ class MemberNNConfig:
         self.max_shift: int = max_shift
         self.max_rotation_degrees: float = max_rotation_degrees
         self.augment_probability: float = augment_probability
+        self.elastic_alpha: float = elastic_alpha
+        self.elastic_sigma: float = elastic_sigma
+        self.elastic_probability: float = elastic_probability
         self.seed: int = seed
 
         if len(self.hidden_sizes) == 0:
@@ -64,9 +70,21 @@ class MemberNNConfig:
             raise ValueError(
                 'augment_probability must be in the range [0, 1]'
             )
+        if self.elastic_alpha < 0.0:
+            raise ValueError('elastic_alpha must be non-negative')
+        if self.elastic_sigma <= 0.0:
+            raise ValueError('elastic_sigma must be greater than zero')
+        if (
+            self.elastic_probability < 0.0
+            or self.elastic_probability > 1.0
+        ):
+            raise ValueError(
+                'elastic_probability must be in the range [0, 1]'
+            )
 
 
-# Member 1 matches the previously trained 1024→512→256 network.
+# Member 1 matches the previously trained 1024→512→256 network shape;
+# elastic knobs differ across members for augmentation diversity.
 ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
     MemberNNConfig(
         hidden_sizes=(1024, 512, 256),
@@ -78,6 +96,9 @@ ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
         max_shift=2,
         max_rotation_degrees=8.0,
         augment_probability=0.5,
+        elastic_alpha=34.0,
+        elastic_sigma=5.0,
+        elastic_probability=0.5,
         seed=0,
     ),
     MemberNNConfig(
@@ -90,6 +111,9 @@ ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
         max_shift=3,
         max_rotation_degrees=12.0,
         augment_probability=0.6,
+        elastic_alpha=36.0,
+        elastic_sigma=5.5,
+        elastic_probability=0.6,
         seed=1,
     ),
     MemberNNConfig(
@@ -102,6 +126,9 @@ ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
         max_shift=1,
         max_rotation_degrees=5.0,
         augment_probability=0.4,
+        elastic_alpha=30.0,
+        elastic_sigma=4.5,
+        elastic_probability=0.4,
         seed=2,
     ),
     MemberNNConfig(
@@ -114,6 +141,9 @@ ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
         max_shift=2,
         max_rotation_degrees=10.0,
         augment_probability=0.5,
+        elastic_alpha=34.0,
+        elastic_sigma=5.0,
+        elastic_probability=0.55,
         seed=3,
     ),
     MemberNNConfig(
@@ -126,6 +156,9 @@ ENSEMBLE_MEMBERS: tuple[MemberNNConfig, ...] = (
         max_shift=3,
         max_rotation_degrees=8.0,
         augment_probability=0.7,
+        elastic_alpha=38.0,
+        elastic_sigma=6.0,
+        elastic_probability=0.65,
         seed=4,
     ),
 )

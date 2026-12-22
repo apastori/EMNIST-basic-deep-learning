@@ -10,7 +10,11 @@ import numpy as np
 
 from mnistnn.member_nn_config import ENSEMBLE_MEMBERS, member_nn_config
 from mnistnn.member_neural_network import MemberNeuralNetwork
-from mnistnn.train_mnist import _normalize_images, load_emnist_arrays, train_mnist
+from mnistnn.train_mnist import (
+    _normalize_and_deskew_images,
+    load_emnist_arrays,
+    train_mnist,
+)
 from mnistnn.utils.images import rotate_images, shift_images
 
 logger = logging.getLogger(__name__)
@@ -97,7 +101,7 @@ def _predict_proba_batches(
 ) -> np.ndarray:
     """Return class probabilities for a raw flattened image array."""
     return _predict_proba_normalized(
-        network, _normalize_images(images), batch_size
+        network, _normalize_and_deskew_images(images), batch_size
     )
 
 
@@ -105,7 +109,7 @@ def _predict_proba_with_tta(
     network: MemberNeuralNetwork, images: np.ndarray, batch_size: int
 ) -> np.ndarray:
     """Average probabilities over expanded shift and rotation TTA views."""
-    normalized: np.ndarray = _normalize_images(images)
+    normalized: np.ndarray = _normalize_and_deskew_images(images)
     accumulated: np.ndarray | None = None
     view_count: int = 0
 
