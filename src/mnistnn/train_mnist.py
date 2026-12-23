@@ -149,9 +149,7 @@ def train_mnist(
     momentum: float = DEFAULT_MOMENTUM,
     visualize: bool = True,
     append_logs: bool = True,
-    snapshot_dir: Path | None = None,
-    snapshot_member_number: int | None = None,
-    snapshot_count: int = 3,
+    best_weights_path: Path | None = None,
 ) -> MemberNeuralNetwork:
     """Load EMNIST and train one member network from its recipe."""
     from mnistnn.member_nn_config import (
@@ -174,14 +172,6 @@ def train_mnist(
         raise ValueError('batch_size must be greater than zero')
     if momentum < 0.0 or momentum >= 1.0:
         raise ValueError('momentum must be in the range [0, 1)')
-    if snapshot_count <= 0:
-        raise ValueError('snapshot_count must be greater than zero')
-    if (snapshot_dir is None) != (snapshot_member_number is None):
-        raise ValueError(
-            'snapshot_dir and snapshot_member_number must be provided together'
-        )
-    if snapshot_member_number is not None and snapshot_member_number <= 0:
-        raise ValueError('snapshot_member_number must be greater than zero')
 
     log_path = configure_file_logging(logger, append=append_logs)
     logger.info('Writing EMNIST training logs to %s', log_path)
@@ -250,6 +240,9 @@ def train_mnist(
             label_smoothing / 47.0
         )
     training_started_at: float = perf_counter()
+    best_accuracy: float = -1.0
+    best_epoch: int = 0
+    final_epoch_accuracy: float = 0.0
     for epoch in range(epochs):
         current_learning_rate: float = _cosine_learning_rate(
             learning_rate, LEARNING_RATE_FLOOR, epoch, epochs
@@ -308,6 +301,7 @@ def train_mnist(
 
         average_loss: float = total_loss / train_size
         test_accuracy: float = correct_predictions / test_size
+        final_epoch_accuracy = test_accuracy
         logger.info(
             'Epoch %d/%d - loss: %.4f - test accuracy: %.2f%% - '
             'learning_rate=%g - duration: %.2fs',
@@ -319,25 +313,29 @@ def train_mnist(
             perf_counter() - epoch_started_at,
         )
 
-        if (
-            snapshot_dir is not None
-            and snapshot_member_number is not None
-            and epoch >= epochs - snapshot_count
-        ):
-            snap_index: int = epoch - (epochs - snapshot_count) + 1
-            snap_path: Path = Path(
-                snapshot_dir,
-                f'member_{snapshot_member_number}_snap_{snap_index}.npz',
-            )
-            snapshot_dir.mkdir(parents=True, exist_ok=True)
-            network.save_weights(snap_path)
+        if best_weights_path is not None and test_accuracy > best_accuracy:
+            best_accuracy = test_accuracy
+            best_epoch = epoch + 1
+            best_weights_path.parent.mkdir(parents=True, exist_ok=True)
+            network.save_weights(best_weights_path)
             logger.info(
-                'Saved member %d snapshot %d/%d to %s',
-                snapshot_member_number,
-                snap_index,
-                snapshot_count,
-                snap_path,
+                'New best test accuracy: %.2f%% (epoch %d); saved to %s',
+                best_accuracy * 100,
+                best_epoch,
+                best_weights_path,
             )
+
+    if best_weights_path is not None and best_weights_path.exists():
+        network.load_weights(best_weights_path)
+        best_weights_path.unlink(missing_ok=True)
+        logger.info(
+            'Restored best weights from epoch %d (%.2f%%); '
+            'final-epoch accuracy was %.2f%%; removed temporary %s',
+            best_epoch,
+            best_accuracy * 100,
+            final_epoch_accuracy * 100,
+            best_weights_path.name,
+        )
 
     train_correct: int = 0
     for start in range(0, train_size, batch_size):

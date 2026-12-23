@@ -1,6 +1,4 @@
-"""Tests for ensemble TTA, vote weights, and snapshot path helpers."""
-
-from pathlib import Path
+"""Tests for ensemble TTA and vote weight helpers."""
 
 import numpy as np
 
@@ -8,7 +6,6 @@ from mnistnn.ensemble import (
     ROTATION_VIEWS_DEGREES,
     SHIFT_VIEWS,
     TTA_VIEW_COUNT,
-    _member_snap_paths,
     _normalize_member_weights,
 )
 from mnistnn.utils.images import rotate_images, shift_images
@@ -36,38 +33,6 @@ def test_normalize_member_weights_zero_total_is_uniform() -> None:
     """All-zero accuracies fall back to a uniform vote."""
     weights: list[float] = _normalize_member_weights([0.0, 0.0])
     assert weights == [0.5, 0.5]
-
-
-def test_member_snap_paths_prefer_existing_snaps(
-    tmp_path: Path, monkeypatch: object
-) -> None:
-    """When snap files exist, only those paths are returned."""
-    import mnistnn.ensemble as ensemble_module
-
-    monkeypatch.setattr(ensemble_module, 'MODELS_DIR', tmp_path)
-    snap_one: Path = tmp_path / 'member_1_snap_1.npz'
-    snap_two: Path = tmp_path / 'member_1_snap_2.npz'
-    snap_three: Path = tmp_path / 'member_1_snap_3.npz'
-    final_path: Path = tmp_path / 'member_1.npz'
-    for path in (snap_one, snap_two, snap_three, final_path):
-        path.write_bytes(b'placeholder')
-
-    paths: list[Path] = _member_snap_paths(1)
-    assert paths == [snap_one, snap_two, snap_three]
-
-
-def test_member_snap_paths_fallback_to_final(
-    tmp_path: Path, monkeypatch: object
-) -> None:
-    """Without snaps, evaluation falls back to the final member file."""
-    import mnistnn.ensemble as ensemble_module
-
-    monkeypatch.setattr(ensemble_module, 'MODELS_DIR', tmp_path)
-    final_path: Path = tmp_path / 'member_2.npz'
-    final_path.write_bytes(b'placeholder')
-
-    paths: list[Path] = _member_snap_paths(2)
-    assert paths == [final_path]
 
 
 def test_rotate_images_identity_angle_returns_copy() -> None:

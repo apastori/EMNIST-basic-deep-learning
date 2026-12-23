@@ -28,7 +28,6 @@ DEFAULT_MEMBERS: int = len(ENSEMBLE_MEMBERS)
 EVAL_BATCH_SIZE: int = 256
 VAL_SLICE_SIZE: int = 5000
 VAL_SLICE_SEED: int = 0
-SNAPSHOT_COUNT: int = 3
 
 # 3x3 neighborhood plus cardinal ±2 shifts (13 views, includes identity).
 SHIFT_VIEWS: tuple[tuple[int, int], ...] = (
@@ -54,26 +53,6 @@ TTA_VIEW_COUNT: int = len(SHIFT_VIEWS) + len(ROTATION_VIEWS_DEGREES)
 def _member_weight_path(member_number: int) -> Path:
     """Return the final weight-file path for one ensemble member (1-based)."""
     return Path(MODELS_DIR, f'member_{member_number}.npz')
-
-
-def _member_snap_path(member_number: int, snap_index: int) -> Path:
-    """Return one snapshot path (snap_index is 1-based)."""
-    return Path(MODELS_DIR, f'member_{member_number}_snap_{snap_index}.npz')
-
-
-def _member_snap_paths(member_number: int) -> list[Path]:
-    """Return existing snapshot paths for a member, else the final weights file."""
-    snap_paths: list[Path] = []
-    for snap_index in range(1, SNAPSHOT_COUNT + 1):
-        snap_path: Path = _member_snap_path(member_number, snap_index)
-        if snap_path.exists():
-            snap_paths.append(snap_path)
-    if len(snap_paths) > 0:
-        return snap_paths
-    final_path: Path = _member_weight_path(member_number)
-    if final_path.exists():
-        return [final_path]
-    return []
 
 
 def _class_char(label: int) -> str:
@@ -204,56 +183,47 @@ def evaluate_ensemble(
     val_images: np.ndarray = train_images[val_indices]
     val_labels: np.ndarray = train_labels[val_indices]
 
-    per_member_plain: list[list[np.ndarray]] = []
-    per_member_tta: list[list[np.ndarray]] = []
+    per_member_plain: list[np.ndarray] = []
+    per_member_tta: list[np.ndarray] = []
     member_val_accuracies: list[float] = []
 
     for member_number in numbers:
         selected_member_nn_config = member_nn_config(member_number)
-        weight_paths: list[Path] = _member_snap_paths(member_number)
-        if len(weight_paths) == 0:
+        weight_path: Path = _member_weight_path(member_number)
+        if not weight_path.exists():
             raise FileNotFoundError(
                 f'No weights found for ensemble member {member_number}'
             )
 
-        member_plain: list[np.ndarray] = []
-        member_tta: list[np.ndarray] = []
-        for weight_path in weight_paths:
-            network: MemberNeuralNetwork = MemberNeuralNetwork(
-                selected_member_nn_config
-            )
-            network.load_weights(weight_path)
-            member_plain.append(
-                _predict_proba_batches(network, test_images, batch_size)
-            )
-            member_tta.append(
-                _predict_proba_with_tta(network, test_images, batch_size)
-            )
-
-        val_network: MemberNeuralNetwork = MemberNeuralNetwork(
+        network: MemberNeuralNetwork = MemberNeuralNetwork(
             selected_member_nn_config
         )
-        val_network.load_weights(weight_paths[-1])
+        network.load_weights(weight_path)
+        plain_probs: np.ndarray = _predict_proba_batches(
+            network, test_images, batch_size
+        )
+        tta_probs: np.ndarray = _predict_proba_with_tta(
+            network, test_images, batch_size
+        )
         val_probs: np.ndarray = _predict_proba_batches(
-            val_network, val_images, batch_size
+            network, val_images, batch_size
         )
         val_accuracy: float = float(
             np.mean(np.argmax(val_probs, axis=1) == val_labels)
         )
         member_val_accuracies.append(val_accuracy)
-        per_member_plain.append(member_plain)
-        per_member_tta.append(member_tta)
+        per_member_plain.append(plain_probs)
+        per_member_tta.append(tta_probs)
 
         test_accuracy: float = float(
-            np.mean(np.argmax(member_plain[-1], axis=1) == test_labels)
+            np.mean(np.argmax(plain_probs, axis=1) == test_labels)
         )
         logger.info(
-            'Member %d accuracy: %.2f%% (%s) hidden=%s snaps=%d val=%.2f%%',
+            'Member %d accuracy: %.2f%% (%s) hidden=%s val=%.2f%%',
             member_number,
             test_accuracy * 100,
-            weight_paths[-1].name,
+            weight_path.name,
             selected_member_nn_config.hidden_sizes,
-            len(weight_paths),
             val_accuracy * 100,
         )
 
@@ -261,33 +231,19 @@ def evaluate_ensemble(
         member_val_accuracies
     )
 
-    voter_probs: list[np.ndarray] = []
-    voter_tta_probs: list[np.ndarray] = []
-    voter_weights: list[float] = []
     for member_index, member_number in enumerate(numbers):
-        num_snaps: int = len(per_member_plain[member_index])
-        share: float = member_weights[member_index] / float(num_snaps)
         logger.info(
-            'Member %d vote weight: %.4f (val accuracy %.2f%%, %d snap voters)',
+            'Member %d vote weight: %.4f (val accuracy %.2f%%)',
             member_number,
             member_weights[member_index],
             member_val_accuracies[member_index] * 100,
-            num_snaps,
         )
-        for snap_index in range(num_snaps):
-            voter_probs.append(per_member_plain[member_index][snap_index])
-            voter_tta_probs.append(per_member_tta[member_index][snap_index])
-            voter_weights.append(share)
 
     running_probs: list[np.ndarray] = []
     running_weights: list[float] = []
-    voter_offset: int = 0
     for member_index in range(len(numbers)):
-        num_snaps = len(per_member_plain[member_index])
-        for snap_offset in range(num_snaps):
-            running_probs.append(voter_probs[voter_offset + snap_offset])
-            running_weights.append(voter_weights[voter_offset + snap_offset])
-        voter_offset += num_snaps
+        running_probs.append(per_member_plain[member_index])
+        running_weights.append(member_weights[member_index])
         prefix_total: float = float(sum(running_weights))
         prefix_weights: list[float] = [
             weight / prefix_total for weight in running_weights
@@ -305,7 +261,7 @@ def evaluate_ensemble(
         )
 
     ensemble_tta_probs: np.ndarray = _weighted_mean_probs(
-        voter_tta_probs, voter_weights
+        per_member_tta, member_weights
     )
     ensemble_predictions: np.ndarray = np.argmax(ensemble_tta_probs, axis=1)
     headline_accuracy: float = float(
@@ -384,13 +340,14 @@ def train_ensemble(
             selected_member_nn_config.seed,
             selected_member_nn_config.hidden_sizes,
         )
+        best_weights_path: Path = Path(
+            MODELS_DIR, f'member_{member_number}_best.npz'
+        )
         network: MemberNeuralNetwork = train_mnist(
             member_nn_config=selected_member_nn_config,
             visualize=show_plots,
             append_logs=True,
-            snapshot_dir=MODELS_DIR,
-            snapshot_member_number=member_number,
-            snapshot_count=SNAPSHOT_COUNT,
+            best_weights_path=best_weights_path,
         )
         network.save_weights(weight_path)
         trained_in_session = True
@@ -405,6 +362,5 @@ __all__ = [
     'TTA_VIEW_COUNT',
     'evaluate_ensemble',
     'train_ensemble',
-    '_member_snap_paths',
     '_normalize_member_weights',
 ]
