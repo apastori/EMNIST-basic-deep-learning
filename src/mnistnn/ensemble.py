@@ -343,11 +343,15 @@ def train_ensemble(
         best_weights_path: Path = Path(
             MODELS_DIR, f'member_{member_number}_best.npz'
         )
+        checkpoint_path: Path = Path(
+            MODELS_DIR, f'member_{member_number}_checkpoint.npz'
+        )
         network: MemberNeuralNetwork = train_mnist(
             member_nn_config=selected_member_nn_config,
             visualize=show_plots,
             append_logs=True,
             best_weights_path=best_weights_path,
+            checkpoint_path=checkpoint_path,
         )
         network.save_weights(weight_path)
         trained_in_session = True

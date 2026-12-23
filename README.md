@@ -48,7 +48,13 @@ Shared training defaults: batch size 64, SGD momentum 0.9, cosine LR down to `1e
 
 Retrain after this preprocessing change (`make clean-models` then `make train`); older weights were fit without deskew/elastic.
 
-Weights are saved under `models/member_1.npz` … `models/member_5.npz`. During training, a temporary `member_N_best.npz` is overwritten whenever test accuracy improves; after the run that best checkpoint is restored into the network and written as the final `member_N.npz` (the temp file is removed). If a final weight file already exists, that member is skipped so a stopped run can resume. When all five finals are present, the same command only re-evaluates the ensemble.
+Weights are saved under `models/member_1.npz` … `models/member_5.npz`. During each member’s training:
+
+- `member_N_checkpoint.npz` is overwritten after every completed epoch (weights, SGD momentum, epoch count, best stats, RNG) so a stopped run can continue later.
+- `member_N_best.npz` is overwritten whenever test accuracy improves.
+- When that member finishes, the best weights are restored into the network, written as final `member_N.npz`, and both the checkpoint and best temp files are deleted.
+
+If you interrupt mid-member (Ctrl+C), re-run `make train` / `invoke train`; training resumes from the last completed epoch for that member. If a final `member_N.npz` already exists, that member is skipped. When all five finals are present, the same command only re-evaluates the ensemble.
 
 Evaluation soft-votes with:
 
@@ -111,7 +117,7 @@ You can use either `make` or `invoke` to run the following commands:
 | Command | Makefile | Invoke | Description |
 |---|---|---|---|
 | **Train Network** | `make train` | `invoke train` | Trains the EMNIST MLP ensemble (`python -m mnistnn`). |
-| **Clean Models** | `make clean-models` | `invoke clean-models` | Deletes `models/member_*.npz` (finals and any leftover `*_best.npz`); keeps `.gitkeep`. |
+| **Clean Models** | `make clean-models` | `invoke clean-models` | Deletes `models/member_*.npz` (finals, leftover `*_best.npz`, and `*_checkpoint.npz`); keeps `.gitkeep`. |
 | **Format Code** | `make format` | `invoke format` | Formats the code using Black. |
 | **Check Formatting** | `make format-check` | `invoke format-check` | Checks if the code is formatted correctly without making changes. |
 | **Lint Code** | `make lint` | `invoke lint` | Lints the code with Ruff to find potential issues. |

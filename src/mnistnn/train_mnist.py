@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 import math
+import pickle
 from pathlib import Path
 from time import perf_counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import numpy.typing as npt
@@ -19,6 +20,7 @@ from mnistnn.mnist_data_loader import (
     MNISTImagesInfo,
     MNISTLabelsInfo,
 )
+from mnistnn.training_checkpoint import TrainingCheckpoint
 from mnistnn.utils.images import (
     deskew_images,
     elastic_distort_images,
@@ -143,6 +145,111 @@ def load_emnist_arrays() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray
     )
 
 
+def _save_training_checkpoint(
+    network: MemberNeuralNetwork,
+    path: Path,
+    *,
+    last_completed_epoch: int,
+    current_learning_rate: float,
+    best_accuracy: float,
+    best_epoch: int,
+    rng: np.random.Generator,
+) -> None:
+    """Persist latest weights, SGD momentum, and resume metadata."""
+    payload: dict[str, np.ndarray] = {}
+    for index, layer in enumerate(network.layers):
+        weights: np.ndarray
+        bias: np.ndarray
+        weights, bias = layer.get_params()
+        payload[f'weights_{index}'] = weights
+        payload[f'bias_{index}'] = bias
+
+    weight_velocities: list[np.ndarray] | None
+    bias_velocities: list[np.ndarray] | None
+    weight_velocities, bias_velocities = network.get_optimizer_velocities()
+    if weight_velocities is not None and bias_velocities is not None:
+        for index, velocity in enumerate(weight_velocities):
+            payload[f'velocity_weights_{index}'] = velocity
+            payload[f'velocity_bias_{index}'] = bias_velocities[index]
+
+    payload['last_completed_epoch'] = np.asarray(
+        last_completed_epoch, dtype=np.int64
+    )
+    payload['current_learning_rate'] = np.asarray(
+        current_learning_rate, dtype=np.float64
+    )
+    payload['best_accuracy'] = np.asarray(best_accuracy, dtype=np.float64)
+    payload['best_epoch'] = np.asarray(best_epoch, dtype=np.int64)
+    payload['rng_state'] = np.frombuffer(
+        pickle.dumps(rng.bit_generator.state), dtype=np.uint8
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(path, **payload)
+
+
+def _load_training_checkpoint(
+    network: MemberNeuralNetwork, path: Path
+) -> TrainingCheckpoint:
+    """Restore network weights, SGD momentum, and resume metadata."""
+    with np.load(path, allow_pickle=False) as arrays:
+        layer_count: int = len(network.layers)
+        for index, layer in enumerate(network.layers):
+            weights: np.ndarray
+            bias: np.ndarray
+            weights, bias = layer.get_params()
+            loaded_weights: np.ndarray = arrays[f'weights_{index}']
+            loaded_bias: np.ndarray = arrays[f'bias_{index}']
+            if loaded_weights.shape != weights.shape:
+                raise ValueError(
+                    f'Checkpoint weight shape mismatch for layer {index}: '
+                    f'expected {weights.shape}, got {loaded_weights.shape}'
+                )
+            if loaded_bias.shape != bias.shape:
+                raise ValueError(
+                    f'Checkpoint bias shape mismatch for layer {index}: '
+                    f'expected {bias.shape}, got {loaded_bias.shape}'
+                )
+            weights[:] = loaded_weights
+            bias[:] = loaded_bias
+
+        weight_velocities: list[np.ndarray] = []
+        bias_velocities: list[np.ndarray] = []
+        has_velocities: bool = (
+            'velocity_weights_0' in arrays.files
+            and 'velocity_bias_0' in arrays.files
+        )
+        if has_velocities:
+            for index in range(layer_count):
+                weight_velocities.append(
+                    np.array(arrays[f'velocity_weights_{index}'], copy=True)
+                )
+                bias_velocities.append(
+                    np.array(arrays[f'velocity_bias_{index}'], copy=True)
+                )
+            network.set_optimizer_velocities(
+                weight_velocities, bias_velocities
+            )
+        else:
+            network.clear_optimizer_velocities()
+
+        last_completed_epoch_loaded: int = int(arrays['last_completed_epoch'])
+        current_learning_rate_loaded: float = float(
+            arrays['current_learning_rate']
+        )
+        best_accuracy_loaded: float = float(arrays['best_accuracy'])
+        best_epoch_loaded: int = int(arrays['best_epoch'])
+        rng_state: Any = pickle.loads(arrays['rng_state'].tobytes())
+        rng: np.random.Generator = np.random.default_rng()
+        rng.bit_generator.state = rng_state
+        return TrainingCheckpoint(
+            last_completed_epoch=last_completed_epoch_loaded,
+            current_learning_rate=current_learning_rate_loaded,
+            best_accuracy=best_accuracy_loaded,
+            best_epoch=best_epoch_loaded,
+            rng=rng,
+        )
+
+
 def train_mnist(
     member_nn_config: MemberNNConfig | None = None,
     batch_size: int = DEFAULT_BATCH_SIZE,
@@ -150,6 +257,7 @@ def train_mnist(
     visualize: bool = True,
     append_logs: bool = True,
     best_weights_path: Path | None = None,
+    checkpoint_path: Path | None = None,
 ) -> MemberNeuralNetwork:
     """Load EMNIST and train one member network from its recipe."""
     from mnistnn.member_nn_config import (
@@ -239,103 +347,186 @@ def train_mnist(
         class_targets = class_targets * (1.0 - label_smoothing) + (
             label_smoothing / 47.0
         )
-    training_started_at: float = perf_counter()
+
     best_accuracy: float = -1.0
     best_epoch: int = 0
     final_epoch_accuracy: float = 0.0
-    for epoch in range(epochs):
-        current_learning_rate: float = _cosine_learning_rate(
-            learning_rate, LEARNING_RATE_FLOOR, epoch, epochs
+    start_epoch: int = 0
+    current_learning_rate: float = learning_rate
+
+    if checkpoint_path is not None and checkpoint_path.is_file():
+        checkpoint: TrainingCheckpoint = _load_training_checkpoint(
+            network, checkpoint_path
         )
-        epoch_started_at: float = perf_counter()
-        shuffled_indices: npt.NDArray[np.int64] = rng.permutation(train_size)
-        total_loss: float = 0.0
-
-        for start in range(0, train_size, batch_size):
-            batch_indices: npt.NDArray[np.int64] = shuffled_indices[
-                start : start + batch_size
-            ]
-            normalized_batch: np.ndarray = _normalize_and_deskew_images(
-                train_images[batch_indices]
-            )
-            elastic_batch: np.ndarray = elastic_distort_images(
-                normalized_batch,
-                rng,
-                alpha=selected_member_nn_config.elastic_alpha,
-                sigma=selected_member_nn_config.elastic_sigma,
-                elastic_probability=(
-                    selected_member_nn_config.elastic_probability
-                ),
-            )
-            batch_images: np.ndarray = random_shift_and_rotate(
-                elastic_batch,
-                rng,
-                max_shift=selected_member_nn_config.max_shift,
-                max_rotation_degrees=(
-                    selected_member_nn_config.max_rotation_degrees
-                ),
-                augment_probability=(
-                    selected_member_nn_config.augment_probability
-                ),
-            )
-            correct_labels: np.ndarray = train_labels[batch_indices]
-            batch_targets: np.ndarray = class_targets[correct_labels]
-            avg_loss: float = network.train_step(
-                batch_images,
-                batch_targets,
-                current_learning_rate,
-                momentum,
-                weight_decay,
-            )
-            total_loss += avg_loss * len(batch_indices)
-        correct_predictions: int = 0
-        for start in range(0, test_size, batch_size):
-            end: int = start + batch_size
-            test_batch_images: np.ndarray = _normalize_and_deskew_images(
-                test_images[start:end]
-            )
-            predictions: np.ndarray = network.predict(test_batch_images)
-            correct_predictions += int(
-                np.count_nonzero(predictions == test_labels[start:end])
-            )
-
-        average_loss: float = total_loss / train_size
-        test_accuracy: float = correct_predictions / test_size
-        final_epoch_accuracy = test_accuracy
+        start_epoch = checkpoint['last_completed_epoch']
+        current_learning_rate = checkpoint['current_learning_rate']
+        best_accuracy = checkpoint['best_accuracy']
+        best_epoch = checkpoint['best_epoch']
+        rng = checkpoint['rng']
         logger.info(
-            'Epoch %d/%d - loss: %.4f - test accuracy: %.2f%% - '
-            'learning_rate=%g - duration: %.2fs',
-            epoch + 1,
+            'Resuming training from checkpoint %s '
+            '(completed %d/%d epochs, next epoch %d, '
+            'learning_rate=%g, best_accuracy=%.2f%% at epoch %d)',
+            checkpoint_path,
+            start_epoch,
             epochs,
-            average_loss,
-            test_accuracy * 100,
+            start_epoch + 1,
             current_learning_rate,
-            perf_counter() - epoch_started_at,
+            best_accuracy * 100.0 if best_accuracy >= 0.0 else 0.0,
+            best_epoch,
         )
-
-        if best_weights_path is not None and test_accuracy > best_accuracy:
-            best_accuracy = test_accuracy
-            best_epoch = epoch + 1
-            best_weights_path.parent.mkdir(parents=True, exist_ok=True)
-            network.save_weights(best_weights_path)
+        if start_epoch >= epochs:
             logger.info(
-                'New best test accuracy: %.2f%% (epoch %d); saved to %s',
-                best_accuracy * 100,
-                best_epoch,
-                best_weights_path,
+                'Checkpoint already completed all %d epochs; finalizing',
+                epochs,
             )
+            if best_weights_path is not None and best_weights_path.is_file():
+                network.load_weights(best_weights_path)
+            if best_weights_path is not None:
+                best_weights_path.unlink(missing_ok=True)
+            checkpoint_path.unlink(missing_ok=True)
+            logger.info(
+                'Restored best weights from epoch %d (%.2f%%); '
+                'removed temporary best and checkpoint files',
+                best_epoch,
+                best_accuracy * 100.0 if best_accuracy >= 0.0 else 0.0,
+            )
+            return network
+
+    training_started_at: float = perf_counter()
+    try:
+        for epoch in range(start_epoch, epochs):
+            current_learning_rate = _cosine_learning_rate(
+                learning_rate, LEARNING_RATE_FLOOR, epoch, epochs
+            )
+            epoch_started_at: float = perf_counter()
+            shuffled_indices: npt.NDArray[np.int64] = rng.permutation(
+                train_size
+            )
+            total_loss: float = 0.0
+
+            for start in range(0, train_size, batch_size):
+                batch_indices: npt.NDArray[np.int64] = shuffled_indices[
+                    start : start + batch_size
+                ]
+                normalized_batch: np.ndarray = _normalize_and_deskew_images(
+                    train_images[batch_indices]
+                )
+                elastic_batch: np.ndarray = elastic_distort_images(
+                    normalized_batch,
+                    rng,
+                    alpha=selected_member_nn_config.elastic_alpha,
+                    sigma=selected_member_nn_config.elastic_sigma,
+                    elastic_probability=(
+                        selected_member_nn_config.elastic_probability
+                    ),
+                )
+                batch_images: np.ndarray = random_shift_and_rotate(
+                    elastic_batch,
+                    rng,
+                    max_shift=selected_member_nn_config.max_shift,
+                    max_rotation_degrees=(
+                        selected_member_nn_config.max_rotation_degrees
+                    ),
+                    augment_probability=(
+                        selected_member_nn_config.augment_probability
+                    ),
+                )
+                correct_labels: np.ndarray = train_labels[batch_indices]
+                batch_targets: np.ndarray = class_targets[correct_labels]
+                avg_loss: float = network.train_step(
+                    batch_images,
+                    batch_targets,
+                    current_learning_rate,
+                    momentum,
+                    weight_decay,
+                )
+                total_loss += avg_loss * len(batch_indices)
+            correct_predictions: int = 0
+            for start in range(0, test_size, batch_size):
+                end: int = start + batch_size
+                test_batch_images: np.ndarray = _normalize_and_deskew_images(
+                    test_images[start:end]
+                )
+                predictions: np.ndarray = network.predict(test_batch_images)
+                correct_predictions += int(
+                    np.count_nonzero(predictions == test_labels[start:end])
+                )
+
+            average_loss: float = total_loss / train_size
+            test_accuracy: float = correct_predictions / test_size
+            final_epoch_accuracy = test_accuracy
+            logger.info(
+                'Epoch %d/%d - loss: %.4f - test accuracy: %.2f%% - '
+                'learning_rate=%g - duration: %.2fs',
+                epoch + 1,
+                epochs,
+                average_loss,
+                test_accuracy * 100,
+                current_learning_rate,
+                perf_counter() - epoch_started_at,
+            )
+
+            if (
+                best_weights_path is not None
+                and test_accuracy > best_accuracy
+            ):
+                best_accuracy = test_accuracy
+                best_epoch = epoch + 1
+                best_weights_path.parent.mkdir(parents=True, exist_ok=True)
+                network.save_weights(best_weights_path)
+                logger.info(
+                    'New best test accuracy: %.2f%% (epoch %d); saved to %s',
+                    best_accuracy * 100,
+                    best_epoch,
+                    best_weights_path,
+                )
+
+            if checkpoint_path is not None:
+                _save_training_checkpoint(
+                    network,
+                    checkpoint_path,
+                    last_completed_epoch=epoch + 1,
+                    current_learning_rate=current_learning_rate,
+                    best_accuracy=best_accuracy,
+                    best_epoch=best_epoch,
+                    rng=rng,
+                )
+                logger.info(
+                    'Saved resume checkpoint after epoch %d to %s',
+                    epoch + 1,
+                    checkpoint_path,
+                )
+    except KeyboardInterrupt:
+        if checkpoint_path is not None and checkpoint_path.is_file():
+            logger.info(
+                'Training interrupted; resume later with make train / '
+                'invoke train from the last completed epoch '
+                '(checkpoint: %s)',
+                checkpoint_path,
+            )
+        else:
+            logger.info(
+                'Training interrupted before any epoch completed; '
+                'no resume checkpoint was saved'
+            )
+        raise
 
     if best_weights_path is not None and best_weights_path.exists():
         network.load_weights(best_weights_path)
         best_weights_path.unlink(missing_ok=True)
+        if checkpoint_path is not None:
+            checkpoint_path.unlink(missing_ok=True)
         logger.info(
             'Restored best weights from epoch %d (%.2f%%); '
-            'final-epoch accuracy was %.2f%%; removed temporary %s',
+            'final-epoch accuracy was %.2f%%; removed temporary best '
+            'and checkpoint files',
             best_epoch,
             best_accuracy * 100,
             final_epoch_accuracy * 100,
-            best_weights_path.name,
         )
+    elif checkpoint_path is not None:
+        checkpoint_path.unlink(missing_ok=True)
 
     train_correct: int = 0
     for start in range(0, train_size, batch_size):
@@ -361,8 +552,10 @@ def train_mnist(
 
 
 __all__ = [
+    '_load_training_checkpoint',
     '_normalize_and_deskew_images',
     '_normalize_images',
+    '_save_training_checkpoint',
     'load_emnist_arrays',
     'train_mnist',
 ]
